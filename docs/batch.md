@@ -92,6 +92,9 @@ l'errore finisce nella riga del risultato.
 
 ### Monitor
 
+`cerberus b m` è la forma corta di `cerberus batch monitor` (alias e prefissi sono
+nel README).
+
 ```bash
 cerberus batch monitor                              # i batch nella cartella corrente
 cerberus batch monitor ~/experiments/psy            # tutti i batch nella cartella

@@ -14,6 +14,14 @@ Cerberus — command-line interface.
     cerberus batch monitor  D [D ...] [--interval S] [--once]   # live view of batches
     cerberus batch merge    --batch-dir D
 
+Short forms: every command can be shortened to any unique prefix at each level
+(`cerberus bat mon` = `cerberus batch monitor`); an ambiguous prefix stops with
+the possible commands, it never guesses. Fixed aliases, which stay valid even if
+a new command makes a prefix ambiguous:
+    b = batch, dl = download, v = validate, st = status
+    batch: v = validate, sub = submit, r = run, s = status, m = monitor, mg = merge
+so `cerberus b m` = `cerberus batch monitor`, `cerberus b s --batch-dir D` = status.
+
 Run as `python -m cerberus <cmd>` (or via the `cerberus` console wrapper).
 """
 
@@ -215,17 +223,17 @@ def cmd_batch_merge(args):
 
 
 def _add_batch_parser(sub, add_conf):
-    bp = sub.add_parser("batch", help="run a JSONL batch of requests (see docs/batch.md)")
+    bp = sub.add_parser("batch", aliases=["b"], help="run a JSONL batch of requests (see docs/batch.md)")
     bsub = bp.add_subparsers(dest="batch_cmd", required=True)
 
-    sp = bsub.add_parser("validate", help="check a batch input against models.conf")
+    sp = bsub.add_parser("validate", aliases=["v"], help="check a batch input against models.conf")
     add_conf(sp)
     sp.add_argument("-i", "--input", required=True, help="requests JSONL")
     sp.add_argument("--model", help="model label for lines without 'model'")
     sp.add_argument("--schema-only", action="store_true", help="skip VRAM estimation")
     sp.set_defaults(func=cmd_batch_validate)
 
-    sp = bsub.add_parser("submit", help="split the batch and submit a SLURM job array")
+    sp = bsub.add_parser("submit", aliases=["sub"], help="split the batch and submit a SLURM job array")
     add_conf(sp)
     sp.add_argument("-i", "--input", required=True, help="requests JSONL")
     sp.add_argument("--model", help="model label for lines without 'model'")
@@ -235,18 +243,18 @@ def _add_batch_parser(sub, add_conf):
     sp.add_argument("--dry-run", action="store_true", help="prepare everything, do not sbatch")
     sp.set_defaults(func=cmd_batch_submit)
 
-    sp = bsub.add_parser("run", help="process one shard (inside the allocation)")
+    sp = bsub.add_parser("run", aliases=["r"], help="process one shard (inside the allocation)")
     sp.add_argument("--batch-dir", required=True)
     sp.add_argument("--shard", type=int, help="shard index (default: SLURM_ARRAY_TASK_ID)")
     sp.add_argument("--endpoints", help="use already running servers from this endpoints.json")
     sp.add_argument("--retry-failed", action="store_true", help="redo units that ended with an error")
     sp.set_defaults(func=cmd_batch_run)
 
-    sp = bsub.add_parser("status", help="progress per shard")
+    sp = bsub.add_parser("status", aliases=["s"], help="progress per shard")
     sp.add_argument("--batch-dir", required=True)
     sp.set_defaults(func=cmd_batch_status)
 
-    sp = bsub.add_parser("monitor", help="live view of one or more batches (login node)")
+    sp = bsub.add_parser("monitor", aliases=["m"], help="live view of one or more batches (login node)")
     sp.add_argument("batch_dirs", nargs="*", default=["."], metavar="BATCH_DIR",
                     help="batch dirs (default: the current dir); a dir that is not "
                          "one is searched one level down")
@@ -261,7 +269,7 @@ def _add_batch_parser(sub, add_conf):
     sp.add_argument("--no-color", action="store_true", help="no ANSI colors")
     sp.set_defaults(func=cmd_batch_monitor)
 
-    sp = bsub.add_parser("merge", help="join the shard results into results.jsonl")
+    sp = bsub.add_parser("merge", aliases=["mg"], help="join the shard results into results.jsonl")
     sp.add_argument("--batch-dir", required=True)
     sp.add_argument("-o", "--output", help="output file (default: <batch-dir>/results.jsonl)")
     sp.add_argument("--like-input", action="store_true",
@@ -278,10 +286,10 @@ def build_parser() -> argparse.ArgumentParser:
     def add_conf(sp):
         sp.add_argument("-c", "--config", default="models.conf", help="path to models.conf")
 
-    sp = sub.add_parser("download", help="download the GGUFs into the HF cache")
+    sp = sub.add_parser("download", aliases=["dl"], help="download the GGUFs into the HF cache")
     add_conf(sp); sp.set_defaults(func=cmd_download)
 
-    sp = sub.add_parser("validate", help="validate config and report GPU/node needs")
+    sp = sub.add_parser("validate", aliases=["v"], help="validate config and report GPU/node needs")
     add_conf(sp)
     sp.add_argument("--schema-only", action="store_true", help="skip VRAM estimation")
     sp.set_defaults(func=cmd_validate)
@@ -291,7 +299,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--project-dir", help="where endpoints.json is written (default: config dir)")
     sp.set_defaults(func=cmd_up)
 
-    sp = sub.add_parser("status", help="health of the running models")
+    sp = sub.add_parser("status", aliases=["st"], help="health of the running models")
     sp.add_argument("--project-dir", help="dir containing endpoints.json")
     sp.set_defaults(func=cmd_status)
 
@@ -303,10 +311,51 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _subparsers_action(parser):
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            return action
+    return None
+
+
+def expand_abbrev(parser: argparse.ArgumentParser, argv: list[str]) -> list[str]:
+    """Expand unique prefixes of subcommand names, level by level.
+
+    An exact name or alias always wins; a prefix shared by different commands is
+    an error that lists them. Only the subcommand position of each level is
+    touched (the first token, which must not be an option), never the arguments.
+    """
+    argv = list(argv)
+    i = 0
+    while i < len(argv):
+        action = _subparsers_action(parser)
+        if action is None or argv[i].startswith("-"):
+            break
+        tok = argv[i]
+        choices = action.choices  # name/alias -> parser
+        if tok not in choices:
+            hits = {}  # canonical name -> parser, aliases point to the same parser
+            for name, sp in choices.items():
+                if name.startswith(tok):
+                    hits.setdefault(id(sp), (sp.prog.split()[-1], sp))
+            if len(hits) > 1:
+                names = ", ".join(sorted(n for n, _ in hits.values()))
+                parser.error(f"ambiguous command '{tok}': could be {names}")
+            if not hits:
+                break  # let argparse report the invalid choice
+            (name, _), = hits.values()
+            argv[i] = name
+        parser = choices[argv[i]]
+        i += 1
+    return argv
+
+
 def main(argv=None):
     # line-buffered even when redirected (cerberus up > up.log &), so logs show progress
     sys.stdout.reconfigure(line_buffering=True)
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    argv = sys.argv[1:] if argv is None else argv
+    args = parser.parse_args(expand_abbrev(parser, argv))
     args.func(args)
 
 

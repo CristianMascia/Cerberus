@@ -18,6 +18,26 @@ cerberus status                      # UP/DOWN di ogni server
 cerberus batch submit|run|status|monitor|merge ...   # batch API, vedi docs/batch.md
 ```
 
+I comandi si possono abbreviare. A ogni livello basta un prefisso univoco
+(`cerberus bat mon` è `cerberus batch monitor`); se il prefisso vale per più
+comandi Cerberus si ferma ed elenca le possibilità, senza mai tirare a indovinare
+(`cerberus d` può essere `down` o `download`). Ci sono poi alias fissi, che restano
+validi anche se un comando nuovo rende ambiguo un prefisso, e conviene usarli
+negli script:
+
+| Comando | Alias | | Comando `batch` | Alias |
+|---|---|---|---|---|
+| `batch` | `b` | | `validate` | `v` |
+| `download` | `dl` | | `submit` | `sub` |
+| `validate` | `v` | | `run` | `r` |
+| `status` | `st` | | `status` | `s` |
+| | | | `monitor` | `m` |
+| | | | `merge` | `mg` |
+
+Quindi `cerberus b m` è `cerberus batch monitor` e `cerberus b s --batch-dir D` è
+`cerberus batch status --batch-dir D`. Si abbreviano solo i nomi dei comandi, mai
+gli argomenti (una cartella che si chiama `m` resta `m`).
+
 ```python
 from cerberus import CerberusClient
 c = CerberusClient()                                   # legge ./endpoints.json
