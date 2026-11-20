@@ -66,6 +66,9 @@ class ModelSpec:
     replicas: int = 1               # identical servers, each on its own GPU(s)
     vllm_env: Optional[str] = None  # vllm without container: env prefix with bin/vllm
     vllm_args: list[str] = field(default_factory=list)  # appended to `vllm serve`
+    # seconds to wait for the server to become healthy (None: CERBERUS_HEALTH_TIMEOUT
+    # or CERBERUS_HEALTH_TIMEOUT_VLLM, see deploy._settings)
+    startup_timeout: Optional[int] = None
 
     @property
     def is_vllm(self) -> bool:
@@ -210,6 +213,12 @@ def _model_from_table(t: dict, defaults: dict, idx: int) -> ModelSpec:
     if any(c in a for a in vllm_args for c in "\t\n\r\x1f"):
         raise ConfigError(f"{where}: vllm_args cannot contain tabs or newlines")
 
+    startup_timeout = t.get("startup_timeout", defaults.get("startup_timeout"))
+    if startup_timeout is not None and (not isinstance(startup_timeout, int)
+                                        or isinstance(startup_timeout, bool)
+                                        or startup_timeout < 1):
+        raise ConfigError(f"{where}: startup_timeout must be an integer >= 1 (seconds)")
+
     replicas = t.get("replicas", 1)
     if not isinstance(replicas, int) or isinstance(replicas, bool) or replicas < 1:
         raise ConfigError(f"{where}: replicas must be an integer >= 1")
@@ -231,7 +240,7 @@ def _model_from_table(t: dict, defaults: dict, idx: int) -> ModelSpec:
         reasoning_budget=reasoning_budget, num_gpus=num_gpus, backend=backend,
         revision=revision, gpu_memory_utilization=float(gmu),
         reasoning_parser=reasoning_parser, replicas=replicas, vllm_env=vllm_env,
-        vllm_args=list(vllm_args),
+        vllm_args=list(vllm_args), startup_timeout=startup_timeout,
     )
 
 

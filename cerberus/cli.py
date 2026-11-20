@@ -70,10 +70,13 @@ def cmd_validate(args):
 
 
 def cmd_up(args):
-    from .deploy import up
+    from .deploy import StartupError, up
     cfg = _load(args.config)
     project_dir = Path(args.project_dir) if args.project_dir else cfg.path.parent
-    up(cfg, project_dir)
+    try:
+        up(cfg, project_dir)
+    except StartupError as exc:
+        sys.exit(f"[cerberus] startup failed: {exc}")
 
 
 def _endpoints_path(project_dir) -> Path:
@@ -169,11 +172,14 @@ def cmd_batch_run(args):
     if shard is None:
         env = os.environ.get("SLURM_ARRAY_TASK_ID")
         shard = int(env) if env is not None else 0
+    from .deploy import StartupError
     try:
         n_err = batch.run_shard(args.batch_dir, shard, endpoints=args.endpoints,
                                 retry_failed=args.retry_failed)
     except batch.BatchError as exc:
         _batch_fail(exc)
+    except StartupError as exc:  # exit 1: SLURM marks the task FAILED
+        _batch_fail(f"servers did not start: {exc}")
     if n_err:
         print(f"[cerberus] {n_err} request(s) failed; rerun with --retry-failed to retry them")
 

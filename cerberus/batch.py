@@ -28,7 +28,8 @@ Batch dir layout:
     requests.jsonl  normalised copy of the input
     shards/shard_XXX.jsonl   the work units (custom_id, repeat) of each shard
     results/shard_XXX.jsonl  one line per completed unit (appended + flushed)
-    logs/           SLURM output of the array tasks
+    logs/           SLURM output of the array tasks (shard_<i>_<jobid>.out) and
+                    the server logs of each task (shard_<i>_<jobid>/<model>.log)
     job.sbatch      the array job
     results.jsonl   written by `merge`
 """
@@ -491,12 +492,22 @@ async def _process(client, units: list[tuple[str, int]], requests: dict, cfg: Co
     return done, errors
 
 
+def server_logdir(batch_dir: Path, shard: int) -> Path:
+    """Where a task's server logs go: logs/shard_<i>_<jobid>/, the name of its
+    SLURM output without .out (array job id, as in %A)."""
+    import os
+    job = os.environ.get("SLURM_ARRAY_JOB_ID") or os.environ.get("SLURM_JOB_ID") or "local"
+    return Path(batch_dir) / "logs" / f"shard_{shard}_{job}"
+
+
 def run_shard(batch_dir: str | Path, shard: int, *, endpoints: Optional[str] = None,
               retry_failed: bool = False, project_dir: Optional[Path] = None) -> int:
     """Process one shard. Returns the number of units that ended with an error.
 
     Without `endpoints`, starts the shard's own servers with `deploy.start()` on the
     current SLURM allocation, using the placement needs computed at submit time.
+    If they do not come up, deploy.StartupError propagates (the steps are already
+    stopped) and `cerberus batch run` exits with code 1, so SLURM marks the task FAILED.
     """
     from .client import CerberusClient
 
@@ -534,7 +545,9 @@ def run_shard(batch_dir: str | Path, shard: int, *, endpoints: Optional[str] = N
                                          n["footprint_gib"]) for n in manifest["needs"]]
         # SIGTERM (scancel, time limit) -> SystemExit, so the finally stops the servers
         signal.signal(signal.SIGTERM, lambda *a: sys.exit(143))
-        dep = deploy.start(cfg, project_dir or batch_dir, needs=needs)
+        # server logs next to the task's SLURM output (logs/shard_<i>_<jobid>.out)
+        dep = deploy.start(cfg, project_dir or batch_dir, needs=needs,
+                           logdir=server_logdir(batch_dir, shard))
         ep_path = deploy.write_endpoints(dep, dep.rundir / "endpoints.json")
         client = CerberusClient(endpoints_path=str(ep_path))
 

@@ -148,6 +148,26 @@ def _health_ok(host: str, port: int) -> bool:
         return False
 
 
+class StartupError(RuntimeError):
+    """The servers did not come up: one died, its srun step ended, or the startup
+    timeout passed. The message says which and why; the steps are already stopped."""
+
+
+def startup_timeout(placements, st: dict) -> int:
+    """Seconds to wait for all servers: the largest of the placed models.
+
+    A model's `startup_timeout` (models.conf) wins; otherwise CERBERUS_HEALTH_TIMEOUT,
+    or CERBERUS_HEALTH_TIMEOUT_VLLM for vLLM (compiles and captures CUDA graphs)."""
+    out = 0
+    for p in placements:
+        t = getattr(p.spec, "startup_timeout", None)
+        if t is None:
+            t = max(st["health_timeout"], st["health_timeout_vllm"]) if p.spec.is_vllm \
+                else st["health_timeout"]
+        out = max(out, t)
+    return out or st["health_timeout"]
+
+
 @dataclass
 class Deployment:
     """Servers started by `start()`; pass it to `stop()` to tear them down."""
@@ -162,12 +182,17 @@ class Deployment:
 
 
 def start(config: Config, project_dir: Path, token: str | None = None,
-          needs: list[placement.ModelNeed] | None = None) -> Deployment:
+          needs: list[placement.ModelNeed] | None = None,
+          logdir: Path | None = None) -> Deployment:
     """Launch every model of `config` on the current SLURM allocation.
 
     Returns once all servers are healthy. `needs` lets the caller pass a placement
     input computed elsewhere (e.g. on the login node by `cerberus batch submit`),
-    so the compute node does not re-read the GGUF headers over HTTP.
+    so the compute node does not re-read the GGUF headers over HTTP. `logdir` is
+    where the server logs go (default: <project_dir>/.cerberus/<job>/logs).
+
+    Raises StartupError, after stopping the srun steps, when a server dies, a step
+    ends or the startup timeout passes before every server is healthy.
     """
     st = _settings()
     nodes = slurm_nodes()
@@ -188,7 +213,8 @@ def start(config: Config, project_dir: Path, token: str | None = None,
     # In a job array SLURM_JOB_ID differs per task, so the dirs do not collide.
     job = os.environ.get("SLURM_JOB_ID", "local")
     rundir = project_dir / ".cerberus" / job
-    logdir = rundir / "logs"
+    rundir.mkdir(parents=True, exist_ok=True)
+    logdir = Path(logdir) if logdir is not None else rundir / "logs"
     logdir.mkdir(parents=True, exist_ok=True)
     plan_tsv = rundir / "plan.tsv"
     parts = rundir / "endpoints.parts"
@@ -226,14 +252,14 @@ def start(config: Config, project_dir: Path, token: str | None = None,
             cmd.append(f"--gpus-per-node={config.gpus_per_node}")
         cmd += ["bash", str(NODE_LAUNCH), str(idx), str(plan_tsv), str(parts)]
         print(f"[cerberus] launching node {idx} ({host})")
-        srun_log = open(logdir / f"node_{idx}_srun.log", "w")
-        steps[idx] = subprocess.Popen(cmd, env=child_env, stdout=srun_log, stderr=srun_log)
+        with open(logdir / f"node_{idx}_srun.log", "w") as srun_log:  # the child keeps its copy
+            steps[idx] = subprocess.Popen(cmd, env=child_env, stdout=srun_log, stderr=srun_log)
         dep.procs.append(steps[idx])
 
     # 5. wait for every model to report host:port and become healthy
-    timeout = st["health_timeout"]
-    if any(p.spec.is_vllm for p in placements):
-        timeout = max(timeout, st["health_timeout_vllm"])
+    timeout = startup_timeout(placements, st)
+    print(f"[cerberus] server logs: {logdir}")
+    print(f"[cerberus] waiting up to {timeout} s for the servers to become healthy")
     try:
         dep.endpoints = _await_ready(placements, nodes, parts, timeout, logdir, steps)
     except BaseException:
@@ -347,13 +373,34 @@ def _log_tail(log: Path, n: int = 15) -> list[str]:
         return []
 
 
+TAIL_LINES = 50  # lines of a server log shown when it fails to start
+
+
+def _show_tail(log: Path, n: int = TAIL_LINES) -> None:
+    lines = _log_tail(log, n)
+    print(f"--- last {len(lines)} line(s) of {log} ---", file=sys.stderr)
+    print("\n".join(lines) if lines else "(missing or empty)", file=sys.stderr)
+    print(f"--- end of {log.name} ---", file=sys.stderr)
+
+
+def _read_parts(parts: Path) -> list[list[str]]:
+    """The lines of endpoints.parts, split; [] if it is missing (never raises)."""
+    try:
+        text = parts.read_text()
+    except OSError:
+        return []
+    return [line.split("\t") for line in text.splitlines()]
+
+
 def _await_ready(placements, nodes, parts: Path, timeout: int, logdir: Path,
-                 steps: dict | None = None) -> dict:
+                 steps: dict | None = None, interval: float = 3.0) -> dict:
     """Poll endpoints.parts until every server reports a port and passes /health.
 
-    Fails at once, without waiting for the timeout, when a server exits during
-    startup (reported by node_launch.sh in endpoints.dead) or when the srun step
-    of a node ends before all of its servers are healthy.
+    At every iteration, fails at once (StartupError), without waiting for the
+    timeout, when a server exits during startup (reported by node_launch.sh in
+    endpoints.dead) or when the srun step of a node ends before all of its servers
+    are healthy. The error names the exit code; the last lines of the server log
+    go to stderr. A missing endpoints.parts counts as "nothing reported yet".
 
     Returns the endpoints.json map: one entry per label, with the first replica in
     base_url/host/port (what older clients read) and every copy in `replicas`.
@@ -361,11 +408,15 @@ def _await_ready(placements, nodes, parts: Path, timeout: int, logdir: Path,
     want = {p.instance for p in placements}
     reported: dict[str, tuple[str, int]] = {}
     dead_path = dead_file(parts)
-    waited = 0
+    deadline = time.monotonic() + timeout
+    warned_parts = False
     while True:
-        for line in parts.read_text().splitlines():
-            f = line.split("\t")
-            if len(f) >= 3 and f[0] not in reported:
+        if not parts.exists() and not warned_parts:
+            print(f"[cerberus] WARNING: {parts} is missing (deleted?); "
+                  "waiting for the servers anyway", file=sys.stderr)
+            warned_parts = True
+        for f in _read_parts(parts):
+            if len(f) >= 3 and f[0] not in reported and f[2].isdigit():
                 reported[f[0]] = (f[1], int(f[2]))
         healthy = {lbl: hp for lbl, hp in reported.items() if _health_ok(*hp)}
         if want <= set(healthy):
@@ -385,15 +436,13 @@ def _await_ready(placements, nodes, parts: Path, timeout: int, logdir: Path,
             msgs = []
             for inst, (host, gpus, rc, backend) in sorted(dead.items()):
                 log = logdir / f"{inst}.log"
-                tail = _log_tail(log, 200)
-                why = error_line(tail)
+                why = error_line(_log_tail(log, 200))
                 print(f"[cerberus] ERROR: '{inst}' ({backend}) died during startup on "
                       f"{host}, GPU {gpus}, exit code {rc}\n  {why}\n  log: {log}",
                       file=sys.stderr)
-                print(f"--- last log for {inst} ---", file=sys.stderr)
-                print("\n".join(tail[-15:]), file=sys.stderr)
+                _show_tail(log)
                 msgs.append(f"{inst} on {host} GPU {gpus} (exit {rc}): {why}")
-            raise RuntimeError("server died during startup: " + "; ".join(msgs))
+            raise StartupError("server died during startup: " + "; ".join(msgs))
 
         for idx, pr in (steps or {}).items():
             if pr.poll() is None:
@@ -405,20 +454,28 @@ def _await_ready(placements, nodes, parts: Path, timeout: int, logdir: Path,
                              if p.node_idx == idx and p.instance not in healthy)
             if not pending:
                 continue
-            srun_log = logdir / f"node_{idx}_srun.log"
-            print(f"--- {srun_log} ---", file=sys.stderr)
-            print("\n".join(_log_tail(srun_log)), file=sys.stderr)
-            raise RuntimeError(f"node {idx} ({nodes[idx]}): srun step exited with code "
-                               f"{pr.returncode} before {pending} became healthy; "
-                               f"see {srun_log}")
-
-        time.sleep(3)
-        waited += 3
-        if waited >= timeout:
-            missing = want - set(healthy)
-            for lbl in missing:
-                log = logdir / f"{lbl}.log"
+            msgs = []
+            for inst in pending:
+                log = logdir / f"{inst}.log"
+                _show_tail(log)
                 if log.exists():
-                    print(f"--- last log for {lbl} ---", file=sys.stderr)
-                    print("\n".join(log.read_text().splitlines()[-15:]), file=sys.stderr)
-            raise RuntimeError(f"timeout: models not healthy: {sorted(missing)}")
+                    msgs.append(f"{inst}: {error_line(_log_tail(log, 200))}")
+            srun_log = logdir / f"node_{idx}_srun.log"
+            _show_tail(srun_log, 15)
+            raise StartupError(
+                f"node {idx} ({nodes[idx]}): srun step exited with code {pr.returncode} "
+                f"before {pending} became healthy"
+                + (" — " + "; ".join(msgs) if msgs else "") + f"; logs in {logdir}")
+
+        left = deadline - time.monotonic()
+        if left <= 0:
+            missing = sorted(want - set(healthy))
+            for inst in missing:
+                _show_tail(logdir / f"{inst}.log")
+            never = [i for i in missing if i not in reported]
+            raise StartupError(
+                f"startup timeout ({timeout} s): not healthy: {missing}"
+                + (f" (never reported a port: {never})" if never else "")
+                + f"; logs in {logdir}. Raise startup_timeout in models.conf "
+                  "if the model just needs longer to load")
+        time.sleep(min(interval, left))

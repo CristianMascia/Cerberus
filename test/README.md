@@ -18,6 +18,7 @@ backend vLLM: config, stima delle GPU, riga del piano, health e client (`test_vl
 repliche: config, posizionamento, endpoint e round-robin (`test_replicas.py`),
 vLLM nativo senza container: runtime e lancio con un `vllm` finto (`test_vllm_native.py`),
 server che muore all'avvio: uscita immediata con nodo, GPU e riga di errore (`test_startup_crash.py`),
+batch run con un server che non parte: errore entro pochi secondi, exit 1, teardown, `startup_timeout` e log in `logs/` (`test_batch_startup.py`, con `srun` e `vllm` finti),
 abbreviazioni dei comandi: alias fissi, prefissi univoci, prefissi ambigui (`test_cli_abbrev.py`).
 
 ## `demo/` — test d'integrazione

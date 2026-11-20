@@ -67,6 +67,14 @@ Opzioni in più per `vllm serve` vanno in `vllm_args` (nel modello o in
 `[defaults]`, solo con `backend = "vllm"`), una lista di stringhe aggiunte in coda
 così come sono, per esempio `vllm_args = ["--safetensors-load-strategy", "eager"]`.
 
+`startup_timeout` (secondi, nel modello o in `[defaults]`) è quanto aspettare che
+i server diventino sani; senza, 600 s per llama.cpp e 1500 s per vLLM
+(`CERBERUS_HEALTH_TIMEOUT`, `CERBERUS_HEALTH_TIMEOUT_VLLM`). Se un server muore o
+il suo step srun finisce prima di essere pronto, `up` e `batch run` si fermano
+subito con exit code e coda del log, fermano gli step ed escono con codice 1
+(il task SLURM risulta FAILED). Nella batch API i log dei server di ogni task
+stanno in `<batch_dir>/logs/shard_<i>_<jobid>/`, accanto a `shard_<i>_<jobid>.out`.
+
 ## Altri strumenti
 
 - `scripts/bench.py`: benchmark di un modello servito (`run`) e confronto tra
