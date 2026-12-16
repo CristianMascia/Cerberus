@@ -58,6 +58,8 @@ def _settings() -> dict:
         "threads": _env("CERBERUS_THREADS", "8"),
         "threads_http": _env("CERBERUS_THREADS_HTTP", "4"),
         "ngl": _env("CERBERUS_NGL", "999"),
+        # soft ulimit -u on the nodes: max (= hard limit), a number, or off
+        "nproc": _env("CERBERUS_NPROC", "max"),
         "port_min": _env("CERBERUS_PORT_MIN", "8081"),
         "port_max": _env("CERBERUS_PORT_MAX", "8999"),
         "srun_gres": _env("CERBERUS_SRUN_GRES", ""),  # e.g. "--gpus-per-node=3"
@@ -236,7 +238,7 @@ def start(config: Config, project_dir: Path, token: str | None = None,
         "CERBERUS_NGL": st["ngl"], "CERBERUS_THREADS": st["threads"],
         "CERBERUS_THREADS_HTTP": st["threads_http"],
         "CERBERUS_PORT_MIN": st["port_min"], "CERBERUS_PORT_MAX": st["port_max"],
-        "CERBERUS_LOGDIR": str(logdir),
+        "CERBERUS_LOGDIR": str(logdir), "CERBERUS_NPROC": st["nproc"],
     })
 
     # 4. one srun step per used node

@@ -47,6 +47,36 @@ mkdir -p "$LOGDIR"
 HOST="$(hostname)"
 log() { echo "[node $NODE_IDX @ $HOST] $*"; }
 
+# Max user processes/threads (ulimit -u). Some clusters set a low soft limit on the
+# compute nodes (sibisco: 100) with a much higher hard limit: vLLM + Apptainer (Go)
+# go past 100 threads and die with "pthread_create failed: Resource temporarily
+# unavailable". A process may raise its own soft limit up to the hard one, so do it
+# here, before any server starts (the servers inherit it).
+#   CERBERUS_NPROC=max (default) -> soft = hard;  =N -> soft = N (capped at hard,
+#   never lowered);  =off -> leave it alone. Never fatal.
+raise_nproc() {
+    local want="${CERBERUS_NPROC:-max}" soft hard
+    case "$want" in off|none|no|0|"") return 0 ;; esac
+    soft="$(ulimit -Su)" hard="$(ulimit -Hu)"
+    if [ "$want" = max ] || [ "$want" = unlimited ]; then
+        want="$hard"
+    elif ! [[ "$want" =~ ^[0-9]+$ ]]; then
+        log "WARNING: CERBERUS_NPROC='$want' is not max, off or a number: ignored"
+        return 0
+    elif [ "$hard" != unlimited ] && [ "$want" -gt "$hard" ]; then
+        want="$hard"
+    fi
+    # only raise
+    [ "$soft" = unlimited ] && return 0
+    [ "$want" != unlimited ] && [ "$want" -le "$soft" ] && return 0
+    if ulimit -Su "$want" 2>/dev/null; then
+        log "max user processes (ulimit -u): $soft -> $(ulimit -Su)"
+    else
+        log "WARNING: could not raise ulimit -u from $soft to $want (hard $hard)"
+    fi
+}
+raise_nproc
+
 # Singularity/Apptainer is required only by the servers that run in a container
 # (all of llama.cpp, vLLM without vllm_env / CERBERUS_VLLM_ENV): checked when one starts.
 SINGULARITY="$(command -v singularity 2>/dev/null || command -v apptainer 2>/dev/null || true)"

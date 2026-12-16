@@ -75,6 +75,14 @@ subito con exit code e coda del log, fermano gli step ed escono con codice 1
 (il task SLURM risulta FAILED). Nella batch API i log dei server di ogni task
 stanno in `<batch_dir>/logs/shard_<i>_<jobid>/`, accanto a `shard_<i>_<jobid>.out`.
 
+Sui nodi di calcolo `node_launch.sh` alza il limite soft dei processi/thread
+utente (`ulimit -u`) prima di avviare i server, sia per `up` sia per la batch API:
+su sibisco il soft è 100 e due repliche vLLM con Apptainer lo superano
+("pthread_create failed: Resource temporarily unavailable"). `CERBERUS_NPROC`
+sceglie il valore: `max` (default, fino al limite hard), un numero (mai oltre
+l'hard, mai più basso di quello attuale) oppure `off`. Il valore scelto finisce
+nel log `node_<i>_srun.log`.
+
 ## Altri strumenti
 
 - `scripts/bench.py`: benchmark di un modello servito (`run`) e confronto tra
