@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import re
+import resource
 from pathlib import Path
 
 from .config import Config, ModelSpec
@@ -32,6 +33,32 @@ def _files_to_fetch(spec: ModelSpec) -> list[str]:
     return [f"{base}-{i:05d}-of-{total:05d}.gguf" for i in range(1, total + 1)]
 
 
+def raise_soft_limits() -> None:
+    """Raise the soft process/thread (-u) and address-space (-v) limits to the hard ones.
+
+    The sibisco login node has a soft `ulimit -u` of 80 (processes AND threads of
+    the user on that node): snapshot_download's thread pool plus hf_xet's threads
+    go past it and die with "can't start new thread". Best effort, never fatal."""
+    for name in ("RLIMIT_NPROC", "RLIMIT_AS"):
+        lim = getattr(resource, name, None)
+        if lim is None:
+            continue
+        try:
+            soft, hard = resource.getrlimit(lim)
+            if soft != hard and (hard == resource.RLIM_INFINITY or soft < hard):
+                resource.setrlimit(lim, (hard, hard))
+        except (ValueError, OSError):
+            pass
+
+
+def download_workers() -> int:
+    """Files downloaded in parallel by snapshot_download (CERBERUS_DL_WORKERS, default 4)."""
+    try:
+        return max(1, int(os.environ.get("CERBERUS_DL_WORKERS", "4")))
+    except ValueError:
+        return 4
+
+
 def download_models(config: Config, token: str | None = None) -> dict[str, list[str]]:
     """Download every model's GGUF(s). Returns {label: [local_path, ...]}.
 
@@ -45,6 +72,7 @@ def download_models(config: Config, token: str | None = None) -> dict[str, list[
             "(pip install -e . in the cerberus env)"
         ) from exc
 
+    raise_soft_limits()
     token = token or os.environ.get("HF_TOKEN")
     out: dict[str, list[str]] = {}
     for spec in config.models:

@@ -112,8 +112,20 @@ def required_gpus(spec: ModelSpec, gpus_per_node: int, vram_gib: float,
 def download(spec: ModelSpec, token: str | None = None) -> str:
     """Fetch the snapshot vLLM needs (safetensors, configs, tokenizer) into the HF cache."""
     from huggingface_hub import snapshot_download
-    return snapshot_download(spec.hf_repo, revision=spec.revision, token=token,
-                             ignore_patterns=IGNORE_PATTERNS)
+    from .download import download_workers
+    try:
+        return snapshot_download(spec.hf_repo, revision=spec.revision, token=token,
+                                 ignore_patterns=IGNORE_PATTERNS,
+                                 max_workers=download_workers())
+    except RuntimeError as exc:
+        if "can't start new thread" not in str(exc):
+            raise
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NPROC)
+        raise RuntimeError(
+            f"cannot start a download thread: ulimit -u is {soft} (hard {hard}). "
+            "Retry with fewer parallel files, e.g. CERBERUS_DL_WORKERS=1 "
+            "cerberus download ...") from exc
 
 
 def resolve_local_snapshot(spec: ModelSpec, hf_cache: str | Path) -> Path | None:
