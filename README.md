@@ -82,6 +82,9 @@ su sibisco il soft è 100 e due repliche vLLM con Apptainer lo superano
 sceglie il valore: `max` (default, fino al limite hard), un numero (mai oltre
 l'hard, mai più basso di quello attuale) oppure `off`. Il valore scelto finisce
 nel log `node_<i>_srun.log`.
+Lo stesso valore è il primo comando di `job.sbatch`. Apptainer (Go) parte con
+`GOMAXPROCS=4` (`CERBERUS_GOMAXPROCS`, `off` per non toccarlo): altrimenti apre un
+thread per ogni CPU del nodo (256 su sibisco) per ogni server.
 
 ## Altri strumenti
 

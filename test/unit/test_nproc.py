@@ -14,6 +14,7 @@ NODE_LAUNCH = Path(__file__).resolve().parents[2] / "cerberus" / "node_launch.sh
 
 FAKE_VLLM = """#!/usr/bin/env bash
 ulimit -Su > "$NPROC_OUT"
+echo "${GOMAXPROCS:-unset}" > "$NPROC_OUT.go"
 exit 0
 """
 
@@ -53,6 +54,7 @@ class TestNodeLaunchNproc(unittest.TestCase):
                  str(NODE_LAUNCH), "0", str(plan), str(parts)],
                 env=run_env, capture_output=True, text=True, timeout=30)
             self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+            self.gomaxprocs = Path(str(out_file) + ".go").read_text().strip()
             return out_file.read_text().strip(), out.stdout
 
     def test_default_raises_to_hard(self):
@@ -62,6 +64,10 @@ class TestNodeLaunchNproc(unittest.TestCase):
 
     def test_number(self):
         self.assertEqual(self.launch("150")[0], "150")
+
+    def test_gomaxprocs_default(self):
+        self.launch(None)
+        self.assertEqual(self.gomaxprocs, "4")
 
     def test_number_never_lowers(self):
         self.assertEqual(self.launch("50")[0], "100")

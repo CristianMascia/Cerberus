@@ -77,6 +77,14 @@ raise_nproc() {
 }
 raise_nproc
 
+# Apptainer/Singularity is a Go program: its runtime starts about one OS thread per
+# CPU it sees (GOMAXPROCS), i.e. hundreds on a 256-core node, for each server.
+# A few are plenty to start a container. CERBERUS_GOMAXPROCS=off leaves it alone.
+case "${CERBERUS_GOMAXPROCS:-4}" in
+    off|"") ;;
+    *) export GOMAXPROCS="${CERBERUS_GOMAXPROCS:-4}" ;;
+esac
+
 # Singularity/Apptainer is required only by the servers that run in a container
 # (all of llama.cpp, vLLM without vllm_env / CERBERUS_VLLM_ENV): checked when one starts.
 SINGULARITY="$(command -v singularity 2>/dev/null || command -v apptainer 2>/dev/null || true)"
