@@ -115,8 +115,8 @@ class TestSbatchLimits(unittest.TestCase):
     def test_limits_first(self):
         body = self.body(self.sbatch())
         self.assertEqual(body[0], "set -euo pipefail")
-        self.assertEqual(body[1:5], [f'ulimit -S{o} "$(ulimit -H{o})" 2>/dev/null || true'
-                                     for o in "vmsu"])
+        self.assertEqual(body[1:6], [f'ulimit -S{o} "$(ulimit -H{o})" 2>/dev/null || true'
+                                     for o in "vdmsu"])
         self.assertIn("ulimit -a", body)
         self.assertIn("batch run", body[-1])
         self.assertNotIn("--propagate", self.sbatch())

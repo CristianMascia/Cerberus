@@ -382,7 +382,7 @@ def limit_lines(propagate: Optional[str] = None) -> list[str]:
 
     Soft ulimits up to the hard ones: virtual memory (-v; sibisco's login node has
     1 GB and SLURM copies it into the job, then Apptainer/Go and CUDA die with
-    "cannot allocate memory"), resident memory (-m), stack (-s); user processes
+    "cannot allocate memory"), data segment (-d; 100 MB on that login), resident memory (-m), stack (-s); user processes
     (-u) as CERBERUS_NPROC says (read at submit: max = hard (default), a number,
     off). Then `ulimit -a` in the task's .out, for the diagnosis.
     node_launch.sh does the same on every node before starting the servers.
@@ -390,7 +390,7 @@ def limit_lines(propagate: Optional[str] = None) -> list[str]:
     lines = []
     if propagate:  # also for the servers' srun steps (deploy.py)
         lines.append(f"export CERBERUS_PROPAGATE={shlex.quote(propagate)}")
-    lines += [f'ulimit -S{o} "$(ulimit -H{o})" 2>/dev/null || true' for o in "vms"]
+    lines += [f'ulimit -S{o} "$(ulimit -H{o})" 2>/dev/null || true' for o in "vdms"]
     want = os.environ.get("CERBERUS_NPROC", "max").strip() or "max"
     if want in ("max", "unlimited"):
         lines.append('ulimit -Su "$(ulimit -Hu)" 2>/dev/null || true')

@@ -37,9 +37,11 @@ def raise_soft_limits() -> None:
     """Raise the soft process/thread (-u) and address-space (-v) limits to the hard ones.
 
     The sibisco login node has a soft `ulimit -u` of 80 (processes AND threads of
-    the user on that node): snapshot_download's thread pool plus hf_xet's threads
-    go past it and die with "can't start new thread". Best effort, never fatal."""
-    for name in ("RLIMIT_NPROC", "RLIMIT_AS"):
+    the user on that node) and a soft `ulimit -d` of 100 MB (since Linux 4.7 it
+    counts thread stacks and malloc arenas): snapshot_download's thread pool and
+    hf_xet's threads die with "can't start new thread", MemoryError or
+    "failed to spawn thread". Best effort, never fatal."""
+    for name in ("RLIMIT_NPROC", "RLIMIT_AS", "RLIMIT_DATA", "RLIMIT_RSS"):
         lim = getattr(resource, name, None)
         if lim is None:
             continue
@@ -49,6 +51,23 @@ def raise_soft_limits() -> None:
                 resource.setrlimit(lim, (hard, hard))
         except (ValueError, OSError):
             pass
+
+
+_XET_MIN_DATA = 4 << 30  # below this RLIMIT_DATA, hf_xet cannot start its threads
+
+
+def maybe_disable_xet() -> None:
+    """If the data limit is still low after raising it (hard limit low too), download
+    over plain HTTP: hf_xet's Rust runtime alone does not fit. HF_HUB_DISABLE_XET
+    set by the user wins. Must run before huggingface_hub is imported."""
+    if "HF_HUB_DISABLE_XET" in os.environ:
+        return
+    soft, _ = resource.getrlimit(resource.RLIMIT_DATA)
+    if soft != resource.RLIM_INFINITY and soft < _XET_MIN_DATA:
+        print(f"[cerberus] ulimit -d is {soft >> 20} MB: downloading without Xet "
+              "(HF_HUB_DISABLE_XET=1), one file at a time")
+        os.environ["HF_HUB_DISABLE_XET"] = "1"
+        os.environ.setdefault("CERBERUS_DL_WORKERS", "1")
 
 
 def download_workers() -> int:
@@ -64,6 +83,8 @@ def download_models(config: Config, token: str | None = None) -> dict[str, list[
 
     Skips files already present in the cache (huggingface_hub handles caching).
     """
+    raise_soft_limits()
+    maybe_disable_xet()
     try:
         from huggingface_hub import hf_hub_download
     except ModuleNotFoundError as exc:  # pragma: no cover
@@ -72,7 +93,6 @@ def download_models(config: Config, token: str | None = None) -> dict[str, list[
             "(pip install -e . in the cerberus env)"
         ) from exc
 
-    raise_soft_limits()
     token = token or os.environ.get("HF_TOKEN")
     out: dict[str, list[str]] = {}
     for spec in config.models:

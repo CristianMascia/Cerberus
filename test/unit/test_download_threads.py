@@ -34,3 +34,20 @@ def test_snapshot_download_gets_max_workers(monkeypatch):
     spec.hf_repo, spec.revision = "Qwen/Qwen2.5-7B-Instruct", None
     assert vllm_backend.download(spec, None) == "/snap"
     assert seen["max_workers"] == 2
+
+
+def test_low_data_limit_disables_xet(monkeypatch):
+    monkeypatch.delenv("HF_HUB_DISABLE_XET", raising=False)
+    monkeypatch.delenv("CERBERUS_DL_WORKERS", raising=False)
+    monkeypatch.setattr(resource, "getrlimit", lambda lim: (100 << 20, 100 << 20))
+    download.maybe_disable_xet()
+    assert sys.modules["os"].environ["HF_HUB_DISABLE_XET"] == "1"
+    assert download.download_workers() == 1
+
+
+def test_unlimited_data_keeps_xet(monkeypatch):
+    monkeypatch.delenv("HF_HUB_DISABLE_XET", raising=False)
+    monkeypatch.setattr(resource, "getrlimit",
+                        lambda lim: (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+    download.maybe_disable_xet()
+    assert "HF_HUB_DISABLE_XET" not in sys.modules["os"].environ
