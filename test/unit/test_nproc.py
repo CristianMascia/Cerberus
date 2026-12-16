@@ -80,5 +80,40 @@ class TestNodeLaunchNproc(unittest.TestCase):
         self.assertIn("WARNING: CERBERUS_NPROC='tanti'", log)
 
 
+class TestSbatchNproc(unittest.TestCase):
+    def sbatch(self, nproc):
+        from unittest import mock
+        from cerberus import batch
+        man = {"slurm": {"cpus_per_task": 10, "time": "1:00:00"}, "shards": 1,
+               "gpus_per_node": 2}
+        env = {} if nproc is None else {"CERBERUS_NPROC": nproc}
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, env):
+            if nproc is None:
+                os.environ.pop("CERBERUS_NPROC", None)
+            return batch.write_sbatch(Path(d), man, python="py").read_text()
+
+    def body(self, text):
+        return [ln for ln in text.splitlines() if ln and not ln.startswith("#")]
+
+    def test_default_first_command(self):
+        body = self.body(self.sbatch(None))
+        self.assertEqual(body[0], "set -euo pipefail")
+        self.assertTrue(body[1].startswith('ulimit -Su "$(ulimit -Hu)"'))
+        self.assertIn("batch run", body[-1])
+
+    def test_number(self):
+        self.assertTrue(self.body(self.sbatch("1000"))[1].startswith("ulimit -Su 1000 "))
+
+    def test_off(self):
+        self.assertNotIn("ulimit", self.sbatch("off"))
+
+    def test_line_runs_under_set_e(self):
+        line = self.body(self.sbatch(None))[1]
+        out = subprocess.run(["bash", "-c", f"set -euo pipefail; ulimit -Su 100; {line}; "
+                              "ulimit -Su"], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.strip(), hard_limit())
+
+
 if __name__ == "__main__":
     unittest.main()

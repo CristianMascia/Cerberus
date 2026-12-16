@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 import signal
 import subprocess
@@ -351,6 +352,24 @@ def load_manifest(batch_dir: str | Path) -> dict:
     return json.loads(path.read_text())
 
 
+def nproc_lines() -> list[str]:
+    """First commands of job.sbatch: raise the soft `ulimit -u` (CERBERUS_NPROC at
+    submit time: max = the hard limit (default), a number, or off) before anything
+    else runs, so the whole job (batch run, srun, the servers) inherits it.
+    node_launch.sh raises it again on every node. Never fatal."""
+    want = os.environ.get("CERBERUS_NPROC", "max").strip() or "max"
+    if want in ("off", "none", "no", "0"):
+        return []
+    if want in ("max", "unlimited"):
+        value = '"$(ulimit -Hu)"'
+    elif want.isdigit():
+        value = want
+    else:
+        return []
+    return [f"ulimit -Su {value} 2>/dev/null || ulimit -Su \"$(ulimit -Hu)\" 2>/dev/null || true",
+            'echo "[cerberus] ulimit -u: $(ulimit -Su) (hard $(ulimit -Hu))"']
+
+
 def write_sbatch(batch_dir: Path, manifest: dict, python: Optional[str] = None) -> Path:
     """Write job.sbatch: one array task per shard, each running `batch run`."""
     sl = manifest["slurm"]
@@ -381,6 +400,7 @@ def write_sbatch(batch_dir: Path, manifest: dict, python: Optional[str] = None) 
     lines += [
         "",
         "set -euo pipefail",
+        *nproc_lines(),
         f'exec "{python or sys.executable}" -m cerberus batch run '
         f'--batch-dir "{batch_dir}" --shard "$SLURM_ARRAY_TASK_ID"',
         "",
