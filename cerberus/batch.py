@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -331,6 +332,7 @@ def prepare(cfg: Config, input_path: str | Path, batch_dir: Path, *,
             "partition": cfg.batch.partition, "account": cfg.batch.account,
             "time": cfg.batch.time, "cpus_per_task": cfg.batch.cpus_per_task,
             "mem": cfg.batch.mem,
+            "propagate": cfg.batch.propagate or os.environ.get("CERBERUS_PROPAGATE") or None,
             "max_parallel": cfg.batch.max_parallel,
         },
         "job_id": None,
@@ -342,7 +344,29 @@ def prepare(cfg: Config, input_path: str | Path, batch_dir: Path, *,
 
 
 def _save_manifest(batch_dir: Path, manifest: dict) -> None:
-    (batch_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    # write + rename: the shards of a running job may update it at the same time
+    path = batch_dir / "manifest.json"
+    tmp = path.with_name(f".manifest.json.{os.getpid()}")
+    tmp.write_text(json.dumps(manifest, indent=2))
+    os.replace(tmp, path)
+
+
+def record_job_id(batch_dir: Path, manifest: dict) -> None:
+    """Store this task's array job id in the manifest when it is not the one saved
+    at submit: job.sbatch sbatch-ed again by hand, or after `submit --dry-run`.
+    `monitor` and `status` then follow the job that is really running."""
+    jid = os.environ.get("SLURM_ARRAY_JOB_ID")
+    if not jid or str(manifest.get("job_id") or "") == jid:
+        return
+    try:
+        fresh = load_manifest(batch_dir)
+        if str(fresh.get("job_id") or "") != jid:
+            print(f"[cerberus] job id in manifest: {fresh.get('job_id')} -> {jid}")
+            fresh["job_id"] = jid
+            _save_manifest(batch_dir, fresh)
+        manifest["job_id"] = jid
+    except (OSError, ValueError, BatchError) as exc:  # never fatal
+        print(f"[cerberus] WARNING: could not record job id {jid}: {exc}")
 
 
 def load_manifest(batch_dir: str | Path) -> dict:
@@ -352,22 +376,29 @@ def load_manifest(batch_dir: str | Path) -> dict:
     return json.loads(path.read_text())
 
 
-def nproc_lines() -> list[str]:
-    """First commands of job.sbatch: raise the soft `ulimit -u` (CERBERUS_NPROC at
-    submit time: max = the hard limit (default), a number, or off) before anything
-    else runs, so the whole job (batch run, srun, the servers) inherits it.
-    node_launch.sh raises it again on every node. Never fatal."""
+def limit_lines(propagate: Optional[str] = None) -> list[str]:
+    """First commands of job.sbatch, before anything else runs, so the whole job
+    (batch run, srun, the servers) inherits them. Never fatal.
+
+    Soft ulimits up to the hard ones: virtual memory (-v; sibisco's login node has
+    1 GB and SLURM copies it into the job, then Apptainer/Go and CUDA die with
+    "cannot allocate memory"), resident memory (-m), stack (-s); user processes
+    (-u) as CERBERUS_NPROC says (read at submit: max = hard (default), a number,
+    off). Then `ulimit -a` in the task's .out, for the diagnosis.
+    node_launch.sh does the same on every node before starting the servers.
+    """
+    lines = []
+    if propagate:  # also for the servers' srun steps (deploy.py)
+        lines.append(f"export CERBERUS_PROPAGATE={shlex.quote(propagate)}")
+    lines += [f'ulimit -S{o} "$(ulimit -H{o})" 2>/dev/null || true' for o in "vms"]
     want = os.environ.get("CERBERUS_NPROC", "max").strip() or "max"
-    if want in ("off", "none", "no", "0"):
-        return []
     if want in ("max", "unlimited"):
-        value = '"$(ulimit -Hu)"'
-    elif want.isdigit():
-        value = want
-    else:
-        return []
-    return [f"ulimit -Su {value} 2>/dev/null || ulimit -Su \"$(ulimit -Hu)\" 2>/dev/null || true",
-            'echo "[cerberus] ulimit -u: $(ulimit -Su) (hard $(ulimit -Hu))"']
+        lines.append('ulimit -Su "$(ulimit -Hu)" 2>/dev/null || true')
+    elif want.isdigit() and want != "0":
+        lines.append(f'ulimit -Su {want} 2>/dev/null || ulimit -Su "$(ulimit -Hu)" '
+                     "2>/dev/null || true")
+    lines += ['echo "[cerberus] ulimit -a on $(hostname):"', "ulimit -a"]
+    return lines
 
 
 def write_sbatch(batch_dir: Path, manifest: dict, python: Optional[str] = None) -> Path:
@@ -397,10 +428,12 @@ def write_sbatch(batch_dir: Path, manifest: dict, python: Optional[str] = None) 
         lines.append(f"#SBATCH --account={sl['account']}")
     if sl.get("mem"):
         lines.append(f"#SBATCH --mem={sl['mem']}")
+    if sl.get("propagate"):
+        lines.append(f"#SBATCH --propagate={sl['propagate']}")
     lines += [
         "",
         "set -euo pipefail",
-        *nproc_lines(),
+        *limit_lines(sl.get("propagate")),
         f'exec "{python or sys.executable}" -m cerberus batch run '
         f'--batch-dir "{batch_dir}" --shard "$SLURM_ARRAY_TASK_ID"',
         "",
@@ -535,6 +568,7 @@ def run_shard(batch_dir: str | Path, shard: int, *, endpoints: Optional[str] = N
     manifest = load_manifest(batch_dir)
     if not 0 <= shard < manifest["shards"]:
         raise BatchError(f"shard {shard} out of range (batch has {manifest['shards']})")
+    record_job_id(batch_dir, manifest)
     cfg = subset_config(load_config(manifest["config"]), manifest["models"])
     requests = _load_requests(batch_dir)
     units = [(u["custom_id"], u["repeat"])

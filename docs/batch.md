@@ -64,6 +64,7 @@ time            = "04:00:00"   # time limit di ogni task
 cpus_per_task   = 8
 # mem           = "200G"       # --mem per nodo (default: quello della partizione)
 # max_parallel  = 2            # task in esecuzione contemporanea (--array=0-3%2)
+# propagate     = "NONE"       # --propagate di sbatch e degli srun dei server
 max_retries     = 3            # retry per richiesta su errori transitori
 request_timeout = 600          # secondi per richiesta
 ```
@@ -73,6 +74,19 @@ di un modello è anche la concorrenza massima verso il suo server.
 `max_input_tokens` viene controllato con una stima per eccesso (caratteri / 3):
 le righe a rischio danno un avviso, e se il contesto viene davvero superato
 l'errore finisce nella riga del risultato.
+
+`propagate` finisce in `#SBATCH --propagate=...` e negli `srun` che avviano i server
+(senza, vale `CERBERUS_PROPAGATE` se esportata, altrimenti il default di SLURM, che
+copia nel job i limiti `ulimit` del login node). Su sibisco il login ha `ulimit -v`
+di 1 GB, e Apptainer (Go) e CUDA muoiono all'avvio con `fatal error: runtime: cannot
+allocate memory`: lì si usa `propagate = "NONE"` (lo mette già il profilo). In ogni
+caso `job.sbatch`, come primi comandi, alza i limiti soft `-v`, `-m`, `-s` e `-u`
+fino a quelli hard e stampa `ulimit -a` nel `.out` del task; `node_launch.sh` fa lo
+stesso sul nodo prima di avviare i server.
+
+Se `job.sbatch` viene risottomesso a mano, il task che parte scrive il suo job ID
+nel `manifest.json`; `monitor` e `status` seguono sempre il job più recente (dal
+manifest, dai log o da un job in coda che esegue lo stesso `job.sbatch`).
 
 ---
 

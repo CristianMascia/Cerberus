@@ -76,6 +76,18 @@ raise_nproc() {
     fi
 }
 raise_nproc
+# Memory and stack: soft up to hard (sibisco's login node has `ulimit -v` = 1 GB and
+# SLURM copies it into the job unless --propagate=NONE: Apptainer/Go and CUDA then
+# die at start with "fatal error: runtime: cannot allocate memory").
+for o in v m s; do
+    soft="$(ulimit -S$o)" hard="$(ulimit -H$o)"
+    [ "$soft" = "$hard" ] && continue
+    if ulimit -S$o "$hard" 2>/dev/null; then
+        log "ulimit -$o: $soft -> $hard"
+    else
+        log "WARNING: could not raise ulimit -$o from $soft to $hard"
+    fi
+done
 
 # Apptainer/Singularity is a Go program: its runtime starts about one OS thread per
 # CPU it sees (GOMAXPROCS), i.e. hundreds on a 256-core node, for each server.

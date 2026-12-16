@@ -113,6 +113,17 @@ def job_id_from_queue(batch_dir: Path) -> Optional[str]:
     return None
 
 
+def latest_job_id(batch_dir: Path, manifest: dict,
+                  find_job: Optional[Callable[[Path], Optional[str]]] = None) -> Optional[str]:
+    """The newest array job of this batch: the one in the manifest (submit, or written
+    by the running task), the newest task log, or a queued job running its job.sbatch
+    (sbatch-ed again by hand and still pending). SLURM job ids only grow."""
+    ids = [manifest.get("job_id"), job_id_from_logs(batch_dir),
+           (find_job or job_id_from_queue)(batch_dir)]
+    ids = [int(j) for j in ids if j and str(j).isdigit()]
+    return str(max(ids)) if ids else None
+
+
 def has_squeue() -> bool:
     return shutil.which("squeue") is not None
 
@@ -239,16 +250,15 @@ class BatchTracker:
         return str(j) if j else None
 
     def reload_manifest(self, find_job: Callable[[Path], Optional[str]] = None) -> None:
-        if self.job_id is None:  # submitted after the monitor started
-            try:
-                self.manifest = load_manifest(self.batch_dir)
-            except (BatchError, json.JSONDecodeError):
-                pass
-        if self.job_id is None:  # sbatch by hand: no job_id in the manifest
-            jid = job_id_from_logs(self.batch_dir) or (find_job or job_id_from_queue)(
-                self.batch_dir)
-            if jid:
-                self.manifest["job_id"] = jid
+        # submitted after the monitor started, or job.sbatch sbatch-ed again by hand
+        # (the running task writes its job id, see batch.record_job_id)
+        try:
+            self.manifest = load_manifest(self.batch_dir)
+        except (BatchError, json.JSONDecodeError, OSError):
+            pass
+        jid = latest_job_id(self.batch_dir, self.manifest, find_job)
+        if jid:
+            self.manifest["job_id"] = jid
 
 
 def find_batch_dirs(paths: list[str]) -> list[Path]:

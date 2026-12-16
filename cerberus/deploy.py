@@ -63,6 +63,8 @@ def _settings() -> dict:
         "port_min": _env("CERBERUS_PORT_MIN", "8081"),
         "port_max": _env("CERBERUS_PORT_MAX", "8999"),
         "srun_gres": _env("CERBERUS_SRUN_GRES", ""),  # e.g. "--gpus-per-node=3"
+        # srun --propagate for the servers' steps, e.g. NONE ([batch] propagate)
+        "propagate": _env("CERBERUS_PROPAGATE", ""),
         "health_timeout": int(_env("CERBERUS_HEALTH_TIMEOUT", "600")),
         # vLLM compiles (torch.compile) and captures CUDA graphs at first start
         "health_timeout_vllm": int(_env("CERBERUS_HEALTH_TIMEOUT_VLLM", "1500")),
@@ -248,6 +250,8 @@ def start(config: Config, project_dir: Path, token: str | None = None,
     for idx in used_nodes:
         host = nodes[idx]
         cmd = ["srun", "--nodes=1", "--ntasks=1", f"--nodelist={host}", "--overlap"]
+        if st["propagate"]:
+            cmd.append(f"--propagate={st['propagate']}")
         if st["srun_gres"]:
             cmd += st["srun_gres"].split()
         else:

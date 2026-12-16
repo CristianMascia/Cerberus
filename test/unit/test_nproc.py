@@ -15,6 +15,7 @@ NODE_LAUNCH = Path(__file__).resolve().parents[2] / "cerberus" / "node_launch.sh
 FAKE_VLLM = """#!/usr/bin/env bash
 ulimit -Su > "$NPROC_OUT"
 echo "${GOMAXPROCS:-unset}" > "$NPROC_OUT.go"
+ulimit -Sv > "$NPROC_OUT.v"
 exit 0
 """
 
@@ -27,7 +28,7 @@ def hard_limit() -> str:
 @unittest.skipIf(hard_limit() not in ("unlimited",) and int(hard_limit() or 0) <= 200,
                  "hard ulimit -u too low for this test")
 class TestNodeLaunchNproc(unittest.TestCase):
-    def launch(self, nproc, soft="100"):
+    def launch(self, nproc, soft="100", vmem=None):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             env = root / "vllm-env"
@@ -50,10 +51,11 @@ class TestNodeLaunchNproc(unittest.TestCase):
                 run_env["CERBERUS_NPROC"] = nproc
             # come su sibisco: soft basso, hard più alto
             out = subprocess.run(
-                ["bash", "-c", f'ulimit -Su {soft} && exec bash "$@"', "_",
+                ["bash", "-c", f'ulimit -Su {soft} && {f"ulimit -Sv {vmem} &&" if vmem else ""} exec bash "$@"', "_",
                  str(NODE_LAUNCH), "0", str(plan), str(parts)],
                 env=run_env, capture_output=True, text=True, timeout=30)
             self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+            self.vmem = Path(str(out_file) + ".v").read_text().strip()
             self.gomaxprocs = Path(str(out_file) + ".go").read_text().strip()
             return out_file.read_text().strip(), out.stdout
 
@@ -64,6 +66,15 @@ class TestNodeLaunchNproc(unittest.TestCase):
 
     def test_number(self):
         self.assertEqual(self.launch("150")[0], "150")
+
+    def test_vmem_raised(self):
+        # sibisco: ulimit -v 1 GB copiato dal login node
+        _, log = self.launch(None, vmem="1048576")
+        hard = subprocess.run(["bash", "-c", "ulimit -Hv"], capture_output=True,
+                              text=True).stdout.strip()
+        self.assertEqual(self.vmem, hard)
+        if hard != "1048576":
+            self.assertIn("ulimit -v: 1048576 ->", log)
 
     def test_gomaxprocs_default(self):
         self.launch(None)
@@ -86,39 +97,50 @@ class TestNodeLaunchNproc(unittest.TestCase):
         self.assertIn("WARNING: CERBERUS_NPROC='tanti'", log)
 
 
-class TestSbatchNproc(unittest.TestCase):
-    def sbatch(self, nproc):
+class TestSbatchLimits(unittest.TestCase):
+    def sbatch(self, nproc=None, propagate=None):
         from unittest import mock
         from cerberus import batch
-        man = {"slurm": {"cpus_per_task": 10, "time": "1:00:00"}, "shards": 1,
-               "gpus_per_node": 2}
-        env = {} if nproc is None else {"CERBERUS_NPROC": nproc}
-        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, env):
-            if nproc is None:
-                os.environ.pop("CERBERUS_NPROC", None)
+        man = {"slurm": {"cpus_per_task": 10, "time": "1:00:00", "propagate": propagate},
+               "shards": 1, "gpus_per_node": 2}
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {}):
+            os.environ.pop("CERBERUS_NPROC", None)
+            if nproc is not None:
+                os.environ["CERBERUS_NPROC"] = nproc
             return batch.write_sbatch(Path(d), man, python="py").read_text()
 
     def body(self, text):
         return [ln for ln in text.splitlines() if ln and not ln.startswith("#")]
 
-    def test_default_first_command(self):
-        body = self.body(self.sbatch(None))
+    def test_limits_first(self):
+        body = self.body(self.sbatch())
         self.assertEqual(body[0], "set -euo pipefail")
-        self.assertTrue(body[1].startswith('ulimit -Su "$(ulimit -Hu)"'))
+        self.assertEqual(body[1:5], [f'ulimit -S{o} "$(ulimit -H{o})" 2>/dev/null || true'
+                                     for o in "vmsu"])
+        self.assertIn("ulimit -a", body)
         self.assertIn("batch run", body[-1])
+        self.assertNotIn("--propagate", self.sbatch())
 
-    def test_number(self):
-        self.assertTrue(self.body(self.sbatch("1000"))[1].startswith("ulimit -Su 1000 "))
+    def test_nproc_number_and_off(self):
+        self.assertIn("ulimit -Su 1000 ", self.sbatch("1000"))
+        self.assertNotIn("ulimit -Su", self.sbatch("off"))
 
-    def test_off(self):
-        self.assertNotIn("ulimit", self.sbatch("off"))
+    def test_propagate(self):
+        text = self.sbatch(propagate="NONE")
+        self.assertIn("#SBATCH --propagate=NONE\n", text)
+        self.assertIn("export CERBERUS_PROPAGATE=NONE\n", text)
 
-    def test_line_runs_under_set_e(self):
-        line = self.body(self.sbatch(None))[1]
-        out = subprocess.run(["bash", "-c", f"set -euo pipefail; ulimit -Su 100; {line}; "
-                              "ulimit -Su"], capture_output=True, text=True)
+    def test_runs_under_set_e(self):
+        # come sul login di sibisco: soft bassi, hard più alti
+        body = self.body(self.sbatch())[1:-1]
+        script = "set -euo pipefail; ulimit -Su 100; ulimit -Sv 1048576\n" + "\n".join(body) \
+            + "\necho; ulimit -Su; ulimit -Sv"
+        out = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertEqual(out.stdout.strip(), hard_limit())
+        last = out.stdout.strip().splitlines()[-2:]
+        self.assertEqual(last, [hard_limit(), subprocess.run(
+            ["bash", "-c", "ulimit -Hv"], capture_output=True, text=True).stdout.strip()])
+        self.assertIn("max user processes", out.stdout)  # ulimit -a
 
 
 if __name__ == "__main__":
