@@ -66,6 +66,29 @@ class TestErrorLine(unittest.TestCase):
         self.assertEqual(deploy.error_line([]), "(empty log)")
 
 
+class TestWhyDied(unittest.TestCase):
+    def test_go_fatal_at_top(self):
+        # Apptainer (Go) senza thread: il motivo in cima, poi migliaia di righe di dump
+        dump = ["runtime/cgo: pthread_create failed: Resource temporarily unavailable",
+                "SIGABRT: abort", "PC=0x7ff3e6a8d02c m=0 sigcode=18446744073709551610"]
+        dump += ["\t/usr/lib/golang/src/runtime/proc.go:1942 +0xcf"] * 3000
+        dump += ["rflags 0x286", "", "-----", ""]
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "x.log"
+            log.write_text("\n".join(dump))
+            self.assertEqual(deploy.why_died(log), "runtime/cgo: pthread_create failed: "
+                             "Resource temporarily unavailable")
+
+    def test_falls_back_to_error_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "x.log"
+            log.write_text(VLLM_LOG)
+            self.assertIn("CUDA driver initialization failed", deploy.why_died(log))
+
+    def test_separator_ignored(self):
+        self.assertEqual(deploy.error_line(["gs 0x0", "", "-----"]), "gs 0x0")
+
+
 class TestAwaitReady(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.TemporaryDirectory()

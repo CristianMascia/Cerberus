@@ -345,13 +345,32 @@ def error_line(lines: list[str]) -> str:
     non-empty line.
     """
     clean = [_VLLM_PREFIX.sub("", _ANSI.sub("", ln)).strip() for ln in lines]
-    clean = [ln for ln in clean if ln]
+    clean = [ln for ln in clean if any(c.isalnum() for c in ln)]  # not "-----"
     exc = [ln for ln in clean if _EXC.search(ln)]
     specific = [ln for ln in exc if "see root cause above" not in ln.lower()]
     for group in (specific, exc, [ln for ln in clean if _ERR.search(ln)], clean):
         if group:
             return group[-1][:300]
     return "(empty log)"
+
+
+# A Go program (Apptainer/Singularity) that dies prints its reason first, then
+# thousands of lines of goroutine dump: e.g. "runtime/cgo: pthread_create failed:
+# Resource temporarily unavailable" (too many user threads, see ulimit -u).
+_GO_FATAL = re.compile(r"^(runtime/cgo: |fatal error: |runtime: .*(failed|cannot|out of))")
+
+
+def why_died(log: Path) -> str:
+    """error_line() of a server log, or the Go runtime's fatal line at its top."""
+    try:
+        with open(log, errors="replace") as fh:
+            head = [next(fh, "") for _ in range(40)]
+    except OSError:
+        head = []
+    for ln in head:
+        if _GO_FATAL.search(ln.strip()):
+            return ln.strip()[:300]
+    return error_line(_log_tail(log, 200))
 
 
 def _read_dead(path: Path) -> dict[str, tuple[str, str, str, str]]:
@@ -438,7 +457,7 @@ def _await_ready(placements, nodes, parts: Path, timeout: int, logdir: Path,
             msgs = []
             for inst, (host, gpus, rc, backend) in sorted(dead.items()):
                 log = logdir / f"{inst}.log"
-                why = error_line(_log_tail(log, 200))
+                why = why_died(log)
                 print(f"[cerberus] ERROR: '{inst}' ({backend}) died during startup on "
                       f"{host}, GPU {gpus}, exit code {rc}\n  {why}\n  log: {log}",
                       file=sys.stderr)
@@ -461,7 +480,7 @@ def _await_ready(placements, nodes, parts: Path, timeout: int, logdir: Path,
                 log = logdir / f"{inst}.log"
                 _show_tail(log)
                 if log.exists():
-                    msgs.append(f"{inst}: {error_line(_log_tail(log, 200))}")
+                    msgs.append(f"{inst}: {why_died(log)}")
             srun_log = logdir / f"node_{idx}_srun.log"
             _show_tail(srun_log, 15)
             raise StartupError(
